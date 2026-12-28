@@ -1,48 +1,79 @@
-# System Stability Monitor Module
+# SysMonitor
 
-A lightweight, non-blocking Python module designed to monitor system resources (CPU/GPU) and provide a Peak Alert signal to throttle heavy processes during high system stress.
+Desktop and command line system monitor, with a peak alert your own programs can
+use to throttle heavy work.
 
-### Features
-- Low Overhead: Uses psutil and GPUtil with optimized polling intervals.
-- Hysteresis Logic: Includes a safety margin (95% trigger, 80% recovery) to prevent "flapping" between states.
-- Asynchronous: Runs in a background thread so it doesn't lag your main application.
-- GUI & CLI Compatible: Includes a simple live-view dashboard.
+## Quick start (Windows)
 
-## Installation
-Ensure you have the required dependencies installed in your environment:
-```Bash
-pip install psutil gputil
+Needs Python 3.10 or newer. Double-click `run.bat`. The first run creates a
+`venv` folder and downloads the dependencies.
+
+```bat
+run.bat                          dashboard
+run.bat cli                      live view in the terminal
+run.bat once --json              one reading, for scripts
+run.bat log -o usage.csv         record until Ctrl+C
 ```
 
-## Project Structure
-- `monitor.py`: The core logic module. Import this into your project.<br>
-- `main_gui.py:` A standalone visual dashboard to see live readings and alert status.
+Other systems: `pip install -e ".[gui]"`, then `sysmonitor`.
 
-## Usage (Integration)To use the monitor as a throttle controller in your own program:
+## What it shows
 
-```Python
-from monitor import monitor
-import time
+- CPU (total and per logical processor), memory, swap
+- GPU load; NVIDIA cards also report temperature, VRAM and power
+- Network and disk throughput, drive space, uptime
+- Processes, with filtering, sorting and "End process"
+- Alert history, tray notifications, optional daily CSV history
 
-def my_heavy_process():
-    # Check the monitor state
-    stats = monitor.get_stats()
-    
-    if stats['peak_alert']:
-        print("System Stressed! Throttling back...")
-        time.sleep(1)  # Example throttle: add delay
-    else:
-        # Run at full speed
-        pass
+## Alerts
 
-while True:
-    my_heavy_process()
+An alert starts when a value stays at or above its trigger level, and ends when it
+stays below its recovery level. The gap prevents flapping.
+
+| Alert           | Trigger | Recover below | Trigger after | Sets `peak_alert` |
+|:----------------|--------:|--------------:|--------------:|:------------------|
+| CPU             | 95%     | 80%           | 2 s           | yes               |
+| GPU             | 95%     | 80%           | 2 s           | yes               |
+| Memory          | 90%     | 80%           | 5 s           | no                |
+| GPU temperature | 85 C    | 75 C          | 5 s           | no                |
+
+Recovery must also hold for 2 seconds. `peak_alert` clears only when CPU and GPU
+are both below their recovery levels. Change levels in the Settings tab.
+
+## Using it in your own program
+
+```python
+from sysmonitor import Monitor
+
+with Monitor() as monitor:
+    while work_remaining():
+        if monitor.peak_alert:
+            time.sleep(1)        # back off
+        else:
+            do_next_chunk()
 ```
-### Logic Configuration
 
-You can adjust the sensitivity in monitor.py by changing these values in the SystemMonitor initialization:
-| Parameter          | Default | Description                                     |
-|:-------------------|:--------|:------------------------------------------------|
-| `threshold`          | 95.0    | Usage % that triggers the Peak Alert.           |
-| `recovery_threshold` | 80.0    | Usage must drop below this to clear the alert.  |
-| `trigger_seconds`    |  2      | Duration at peak before the alert fires.        |
+`monitor.subscribe(callback)` delivers every sample, on the sampling thread.
+Code written for the first version (`from monitor import monitor`) still works.
+It now starts on the first `get_stats()` call rather than on import.
+
+## Where files go
+
+Settings, log and history are in `%APPDATA%\SysMonitor` on Windows
+(`~/.config/sysmonitor` elsewhere). Set `SYSMONITOR_HOME` to override.
+
+## Limits
+
+- CPU temperature is not available on Windows through the libraries used here.
+- AMD and Intel GPUs: load only, from Windows performance counters.
+- With an NVIDIA card present, integrated graphics are not listed.
+- Ending another user's or a system process may need administrator rights.
+
+## Layout
+
+```
+src/sysmonitor/   engine.py (thread)  alerts.py (rules)  collectors.py, gpu.py (hardware)
+                  config.py  recorder.py  cli.py  gui/
+src/monitor.py    compatibility with the first version
+tests/            pip install -r requirements-dev.txt && python -m pytest
+```

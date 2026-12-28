@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sysmonitor"
+version = "1.0.0"
+description = "System resource monitor with hysteresis-based peak alerts"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["psutil>=5.9,<8", "nvidia-ml-py>=12"]
+
+[project.optional-dependencies]
+gui = ["PySide6>=6.6,<7", "pyqtgraph>=0.13,<0.15"]
+
+[project.scripts]
+sysmonitor = "sysmonitor.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+py-modules = ["monitor"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
