@@ -9,13 +9,12 @@ from datetime import datetime
 from pathlib import Path
 
 import psutil
-from PySide6.QtCore import QTimer, QUrl, Qt
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QTimer, QUrl, Qt
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDoubleSpinBox, QFormLayout, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
-    QProgressBar, QPushButton, QScrollArea, QSystemTrayIcon, QTableWidget, QTableWidgetItem,
-    QTabWidget, QVBoxLayout, QWidget,
+    QProgressBar, QPushButton, QScrollArea, QSystemTrayIcon, QTableView, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ..collectors import terminate_process
@@ -23,6 +22,7 @@ from ..config import RULE_DEFAULTS, Config, data_dir, save_config
 from ..engine import Monitor
 from ..formatting import duration, percent, size, speed
 from . import theme
+from .watchdog import StallWatchdog
 from .widgets import Card, CoreBars, GraphCard
 
 log = logging.getLogger(__name__)
@@ -40,16 +40,54 @@ def make_icon(color: str) -> QIcon:
     return QIcon(pixmap)
 
 
-class NumberItem(QTableWidgetItem):
-    """Sorts by the underlying number, not by the displayed text."""
+class ProcessModel(QAbstractTableModel):
+    """Only the rows on screen are ever formatted or drawn."""
 
-    def __init__(self, value: float, text: str):
-        super().__init__(text)
-        self.value = value
-        self.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    HEADERS = ("Name", "PID", "CPU", "Memory")
+    KEYS = (lambda p: p.name.lower(), lambda p: p.pid, lambda p: p.cpu, lambda p: p.memory)
 
-    def __lt__(self, other) -> bool:
-        return self.value < other.value
+    def __init__(self):
+        super().__init__()
+        self.rows: list = []
+        self._all = ()
+        self._needle = ""
+        self._column, self._reverse = 2, True
+
+    def update(self, processes, needle: str) -> None:
+        self._all, self._needle = processes, needle.strip().lower()
+        self._rebuild()
+
+    def sort(self, column, order=Qt.SortOrder.AscendingOrder) -> None:
+        self._column, self._reverse = column, order == Qt.SortOrder.DescendingOrder
+        self._rebuild()
+
+    def _rebuild(self) -> None:
+        self.beginResetModel()
+        self.rows = sorted(
+            (p for p in self._all
+             if self._needle in p.name.lower() or self._needle in str(p.pid)),
+            key=self.KEYS[self._column], reverse=self._reverse)
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self.HEADERS)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
+            return self.HEADERS[section]
+        return None
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        column = index.column()
+        if role == Qt.ItemDataRole.DisplayRole:
+            p = self.rows[index.row()]
+            return (p.name, str(p.pid), f"{p.cpu:.1f}%", size(p.memory))[column]
+        if role == Qt.ItemDataRole.TextAlignmentRole and column:
+            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        return None
 
 
 class MainWindow(QMainWindow):
@@ -60,6 +98,7 @@ class MainWindow(QMainWindow):
         self._event_count = 0
         self._last_timestamp = 0.0
         self._process_rows = ()
+        self._shown_status = None
         self._quitting = False
 
         self.setWindowTitle("SysMonitor")
@@ -160,17 +199,20 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.end_button)
         layout.addLayout(bar)
 
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Name", "PID", "CPU", "Memory"])
+        self.model = ProcessModel()
+        self.table = QTableView()
+        self.table.setModel(self.model)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setShowGrid(False)
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.table.setSortingEnabled(True)
         self.table.sortByColumn(2, Qt.SortOrder.DescendingOrder)
-        self.table.itemSelectionChanged.connect(
-            lambda: self.end_button.setEnabled(self._selected_process() is not None))
+        self.table.selectionModel().selectionChanged.connect(
+            lambda *_: self.end_button.setEnabled(self._selected_process() is not None))
+        self.model.modelAboutToBeReset.connect(self._remember_selection)
+        self.model.modelReset.connect(self._restore_selection)
         layout.addWidget(self.table)
         return page
 
@@ -263,7 +305,7 @@ class MainWindow(QMainWindow):
         self._last_timestamp = snapshot.timestamp
         self._set_status(snapshot.peak_alert, snapshot.active_alerts)
         self.summary.setText(f"Uptime {duration(snapshot.uptime_seconds)}")
-        if self.isVisible() and self.tabs.currentIndex() == 0:
+        if self.isVisible() and not self.isMinimized() and self.tabs.currentIndex() == 0:
             self._update_overview(snapshot)
 
     def _update_overview(self, s) -> None:
@@ -329,11 +371,17 @@ class MainWindow(QMainWindow):
             label.setText(f"{volume.mount}   {size(volume.used)} of {size(volume.total)} "
                           f"({volume.percent:.0f}%)")
             bar.setValue(round(volume.percent))
+            if bar.property("full") == (volume.percent >= 90):
+                continue
+            bar.setProperty("full", volume.percent >= 90)
             color = theme.BAD if volume.percent >= 90 else theme.CPU
             bar.setStyleSheet(f"QProgressBar {{ background: {theme.BORDER}; border-radius: 3px; }}"
                               f"QProgressBar::chunk {{ background: {color}; border-radius: 3px; }}")
 
     def _set_status(self, peak: bool, alerts: tuple[str, ...]) -> None:
+        if (peak, alerts) == self._shown_status:
+            return  # restyling and tray updates are costly; only do them on change
+        self._shown_status = (peak, alerts)
         bad = peak or bool(alerts)
         if peak:
             text = "PEAK ALERT \u00b7 throttling advised"
@@ -354,36 +402,24 @@ class MainWindow(QMainWindow):
 
     def _selected_process(self):
         rows = self.table.selectionModel().selectedRows()
-        if not rows:
-            return None
-        return self.table.item(rows[0].row(), 0).data(Qt.ItemDataRole.UserRole)
+        return self.model.rows[rows[0].row()] if rows else None
+
+    def _remember_selection(self) -> None:
+        selected = self._selected_process()
+        self._keep = (selected.pid if selected else None,
+                      self.table.verticalScrollBar().value())
+
+    def _restore_selection(self) -> None:
+        pid, scroll = self._keep
+        for row, proc in enumerate(self.model.rows):
+            if proc.pid == pid:
+                self.table.selectRow(row)
+                break
+        self.table.verticalScrollBar().setValue(scroll)
+        self.end_button.setEnabled(self._selected_process() is not None)
 
     def _fill_processes(self) -> None:
-        selected = self._selected_process()
-        needle = self.filter.text().strip().lower()
-        rows = [p for p in self._process_rows
-                if needle in p.name.lower() or needle in str(p.pid)]
-        scroll = self.table.verticalScrollBar().value()
-        self.table.blockSignals(True)
-        self.table.setSortingEnabled(False)
-        self.table.clearSelection()
-        self.table.setRowCount(len(rows))
-        for row, proc in enumerate(rows):
-            name = QTableWidgetItem(proc.name)
-            name.setData(Qt.ItemDataRole.UserRole, proc)
-            self.table.setItem(row, 0, name)
-            self.table.setItem(row, 1, NumberItem(proc.pid, str(proc.pid)))
-            self.table.setItem(row, 2, NumberItem(proc.cpu, f"{proc.cpu:.1f}%"))
-            self.table.setItem(row, 3, NumberItem(proc.memory, size(proc.memory)))
-        self.table.setSortingEnabled(True)
-        if selected:
-            for row in range(self.table.rowCount()):
-                if self.table.item(row, 0).data(Qt.ItemDataRole.UserRole).pid == selected.pid:
-                    self.table.selectRow(row)
-                    break
-        self.table.verticalScrollBar().setValue(scroll)
-        self.table.blockSignals(False)
-        self.end_button.setEnabled(self._selected_process() is not None)
+        self.model.update(self._process_rows, self.filter.text())
 
     def _end_selected(self) -> None:
         proc = self._selected_process()  # captured now; the table keeps refreshing
@@ -456,4 +492,8 @@ def run(config: Config, config_path: Path | None = None) -> int:
     with Monitor(config) as monitor:
         window = MainWindow(monitor, config_path)
         window.show()
-        return app.exec()
+        watchdog = StallWatchdog(window)
+        try:
+            return app.exec()
+        finally:
+            watchdog.stop()

@@ -52,6 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("gui", help="desktop dashboard (default)")
     sub.add_parser("cli", help="live view in the terminal")
+    sub.add_parser("diag", help="time each sensor, to track down lag")
     once = sub.add_parser("once", help="print one reading and exit")
     once.add_argument("--json", action="store_true")
     log = sub.add_parser("log", help="record readings to a CSV file")
@@ -67,6 +68,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.interval is not None:
         config.interval = min(10.0, max(0.25, args.interval))
     command = args.command or "gui"
+
+    if command == "diag":
+        from .diagnostics import run as diagnose
+        print(diagnose())
+        return 0
 
     if command == "gui":
         try:

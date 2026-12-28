@@ -25,7 +25,7 @@ class Monitor:
     Subscriber callbacks run on the sampling thread.
     """
 
-    PROCESS_INTERVAL = 2.0
+    PROCESS_INTERVAL = 3.0
 
     def __init__(self, config: Config | None = None, collector=None, recorder=None):
         self.config = config or Config()
@@ -174,9 +174,12 @@ class Monitor:
             delay = max(0.05, self.config.interval - (time.monotonic() - started))
 
     def _process_loop(self) -> None:
-        next_run = 0.0
+        next_run, first = 0.0, True
         while not self._stop.wait(0.2):
-            if not self._want_processes.is_set() or time.monotonic() < next_run:
+            if not self._want_processes.is_set():
+                first = True
+                continue
+            if time.monotonic() < next_run:
                 continue
             try:
                 processes = tuple(list_processes())
@@ -184,4 +187,6 @@ class Monitor:
                     self._processes = processes
             except Exception:
                 log.exception("Process listing failed")
-            next_run = time.monotonic() + self.PROCESS_INTERVAL
+            # CPU figures need two readings, so take the second one quickly.
+            next_run = time.monotonic() + (0.5 if first else self.PROCESS_INTERVAL)
+            first = False

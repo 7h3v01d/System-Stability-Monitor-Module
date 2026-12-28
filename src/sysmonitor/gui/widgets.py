@@ -45,6 +45,7 @@ class GraphCard(Card):
         self.plot.getAxis("left").setTextPen(theme.MUTED)
         self.plot.showGrid(y=True, alpha=0.15)
         self.fixed_percent = fixed_percent
+        self._top = 0
         if fixed_percent:
             self.plot.setYRange(0, 100, padding=0.02)
         else:
@@ -54,7 +55,7 @@ class GraphCard(Card):
             fill = QColor(color)
             fill.setAlpha(40)
             self.curves.append(self.plot.plot(
-                pen=pg.mkPen(color, width=2), fillLevel=0, brush=fill, connect="finite"))
+                pen=pg.mkPen(color, width=1), fillLevel=0, brush=fill, connect="finite"))
         self.body.addWidget(self.plot, 1)
 
     @staticmethod
@@ -76,7 +77,11 @@ class GraphCard(Card):
             peak = max([peak, *(y for y in data if not math.isnan(y))])
         self.plot.setXRange(-span, 0, padding=0)
         if not self.fixed_percent:
-            self.plot.setYRange(0, max(peak * 1.2, 10 * 1024), padding=0)
+            # Step in powers of two so the axis is not laid out again every tick.
+            top = 2 ** math.ceil(math.log2(max(peak * 1.2, 16 * 1024)))
+            if top != self._top:
+                self._top = top
+                self.plot.setYRange(0, top, padding=0)
 
 
 class CoreBars(QWidget):

@@ -13,6 +13,7 @@ run.bat                          dashboard
 run.bat cli                      live view in the terminal
 run.bat once --json              one reading, for scripts
 run.bat log -o usage.csv         record until Ctrl+C
+run.bat diag                     time each sensor (for lag reports)
 ```
 
 Other systems: `pip install -e ".[gui]"`, then `sysmonitor`.

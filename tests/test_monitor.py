@@ -1,12 +1,13 @@
 import csv
 import json
+import threading
 import time
 
 import psutil
 import pytest
 
 from sysmonitor import Config, GpuStats, Monitor, ProcessInfo, Snapshot, load_config, save_config
-from sysmonitor.collectors import SystemCollector, list_processes, terminate_process
+from sysmonitor.collectors import BackgroundReader, SystemCollector, list_processes, terminate_process
 from sysmonitor.gpu import NullBackend, aggregate_engines
 from sysmonitor.recorder import CsvRecorder
 
@@ -103,3 +104,19 @@ def test_gpu_engine_aggregation():
         (f"pid_1_{base}1_engtype_Copy", 40), ("garbage", 99),
     ])
     assert loads == [55]
+
+
+def test_slow_read_does_not_block_and_goes_stale():
+    release = threading.Event()
+    reader = BackgroundReader(lambda: release.wait(5) and "done", 0.05, "none", max_age=10)
+    started = time.monotonic()
+    assert reader.get() == "none"
+    assert time.monotonic() - started < 0.1
+    release.set()
+    deadline = time.monotonic() + 2
+    while reader.get() == "none" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert reader.get() == "done"
+    reader._max_age = -1
+    assert reader.get() == "none"
+    assert reader.close()
