@@ -51,6 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--verbose", action="store_true", help="log debug detail")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("gui", help="desktop dashboard (default)")
+    sub.add_parser("mini", help="start as a small always-on-top readout")
     sub.add_parser("cli", help="live view in the terminal")
     sub.add_parser("diag", help="time each sensor, to track down lag")
     once = sub.add_parser("once", help="print one reading and exit")
@@ -74,14 +75,14 @@ def main(argv: list[str] | None = None) -> int:
         print(diagnose())
         return 0
 
-    if command == "gui":
+    if command in ("gui", "mini"):
         try:
             from .gui.app import run
         except ImportError as exc:
             print(f"The dashboard needs PySide6 and pyqtgraph ({exc}).\n"
                   "Install them with: pip install -r requirements.txt", file=sys.stderr)
             return 1
-        return run(config, args.config)
+        return run(config, args.config, mini=command == "mini")
 
     if command == "log":
         config.record_csv = False  # write only to the file the user asked for

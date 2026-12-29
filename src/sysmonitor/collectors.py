@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 
@@ -10,6 +11,7 @@ import psutil
 
 from .gpu import detect_backend
 from .models import ProcessInfo, Snapshot, VolumeStats
+from .winproc import WindowsProcessLister
 
 log = logging.getLogger(__name__)
 
@@ -134,8 +136,23 @@ class SystemCollector:
 _names: dict[tuple[int, float], str] = {}
 
 
+_windows_lister = None
+
+
 def list_processes() -> list[ProcessInfo]:
     """CPU figures are measured since the previous call (zero the first time)."""
+    global _windows_lister
+    if sys.platform == "win32" and _windows_lister is not False:
+        try:
+            _windows_lister = _windows_lister or WindowsProcessLister()
+            return _windows_lister()
+        except Exception:
+            log.warning("Fast process list failed; using the slow one", exc_info=True)
+            _windows_lister = False
+    return _list_with_psutil()
+
+
+def _list_with_psutil() -> list[ProcessInfo]:
     cores = psutil.cpu_count() or 1
     result = []
     for proc in psutil.process_iter():
@@ -161,6 +178,7 @@ def list_processes() -> list[ProcessInfo]:
 def terminate_process(info: ProcessInfo) -> None:
     """Ask a process to exit, refusing if its PID now belongs to another one."""
     proc = psutil.Process(info.pid)
-    if proc.create_time() != info.create_time:
+    # The two process listers round the start time differently.
+    if abs(proc.create_time() - info.create_time) > 0.01:
         raise psutil.NoSuchProcess(info.pid, msg="the process has already exited")
     proc.terminate()

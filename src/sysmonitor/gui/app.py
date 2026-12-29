@@ -8,20 +8,20 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-import psutil
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QTimer, QUrl, Qt
+from PySide6.QtCore import QTimer, QUrl, Qt
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QDoubleSpinBox, QFormLayout, QGridLayout,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
-    QProgressBar, QPushButton, QScrollArea, QSystemTrayIcon, QTableView, QTabWidget, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QDoubleSpinBox, QFormLayout, QGridLayout, QHBoxLayout, QLabel,
+    QListWidget, QMainWindow, QMenu, QProgressBar, QPushButton, QScrollArea, QSystemTrayIcon,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
-from ..collectors import terminate_process
 from ..config import RULE_DEFAULTS, Config, data_dir, save_config
 from ..engine import Monitor
 from ..formatting import duration, percent, size, speed
 from . import theme
+from .mini import MiniWindow
+from .processes import ProcessPage
 from .watchdog import StallWatchdog
 from .widgets import Card, CoreBars, GraphCard
 
@@ -40,56 +40,6 @@ def make_icon(color: str) -> QIcon:
     return QIcon(pixmap)
 
 
-class ProcessModel(QAbstractTableModel):
-    """Only the rows on screen are ever formatted or drawn."""
-
-    HEADERS = ("Name", "PID", "CPU", "Memory")
-    KEYS = (lambda p: p.name.lower(), lambda p: p.pid, lambda p: p.cpu, lambda p: p.memory)
-
-    def __init__(self):
-        super().__init__()
-        self.rows: list = []
-        self._all = ()
-        self._needle = ""
-        self._column, self._reverse = 2, True
-
-    def update(self, processes, needle: str) -> None:
-        self._all, self._needle = processes, needle.strip().lower()
-        self._rebuild()
-
-    def sort(self, column, order=Qt.SortOrder.AscendingOrder) -> None:
-        self._column, self._reverse = column, order == Qt.SortOrder.DescendingOrder
-        self._rebuild()
-
-    def _rebuild(self) -> None:
-        self.beginResetModel()
-        self.rows = sorted(
-            (p for p in self._all
-             if self._needle in p.name.lower() or self._needle in str(p.pid)),
-            key=self.KEYS[self._column], reverse=self._reverse)
-        self.endResetModel()
-
-    def rowCount(self, parent=QModelIndex()) -> int:
-        return 0 if parent.isValid() else len(self.rows)
-
-    def columnCount(self, parent=QModelIndex()) -> int:
-        return 0 if parent.isValid() else len(self.HEADERS)
-
-    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
-        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
-            return self.HEADERS[section]
-        return None
-
-    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        column = index.column()
-        if role == Qt.ItemDataRole.DisplayRole:
-            p = self.rows[index.row()]
-            return (p.name, str(p.pid), f"{p.cpu:.1f}%", size(p.memory))[column]
-        if role == Qt.ItemDataRole.TextAlignmentRole and column:
-            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return None
-
-
 class MainWindow(QMainWindow):
     def __init__(self, monitor: Monitor, config_path: Path | None = None):
         super().__init__()
@@ -97,7 +47,6 @@ class MainWindow(QMainWindow):
         self.config_path = config_path
         self._event_count = 0
         self._last_timestamp = 0.0
-        self._process_rows = ()
         self._shown_status = None
         self._quitting = False
 
@@ -115,11 +64,15 @@ class MainWindow(QMainWindow):
         header.addWidget(self.summary)
         header.addStretch()
         header.addWidget(self.status)
+        mini_button = QPushButton("Mini view")
+        mini_button.clicked.connect(self.show_mini)
+        header.addWidget(mini_button)
         layout.addLayout(header)
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_overview(), "Overview")
-        self.tabs.addTab(self._build_processes(), "Processes")
+        self.process_page = ProcessPage()
+        self.tabs.addTab(self.process_page, "Processes")
         self.tabs.addTab(self._build_events(), "Alerts")
         self.tabs.addTab(self._build_settings(), "Settings")
         self.tabs.currentChanged.connect(
@@ -127,11 +80,16 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.tabs)
         self.setCentralWidget(root)
 
+        self.mini = MiniWindow()
+        self.mini.expand_requested.connect(self._show_window)
+        self.mini.quit_requested.connect(self.quit)
+
         self.tray = None
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray = QSystemTrayIcon(self.icon_ok, self)
             menu = QMenu()
-            menu.addAction("Show", self._show_window)
+            menu.addAction("Show dashboard", self._show_window)
+            menu.addAction("Mini view", self.show_mini)
             menu.addAction("Quit", self.quit)
             self.tray.setContextMenu(menu)
             self.tray.activated.connect(
@@ -183,37 +141,6 @@ class MainWindow(QMainWindow):
         grid.setRowStretch(0, 3)
         grid.setRowStretch(1, 3)
         grid.setRowStretch(2, 2)
-        return page
-
-    def _build_processes(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        bar = QHBoxLayout()
-        self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Filter by name or PID")
-        self.filter.textChanged.connect(lambda _: self._fill_processes())
-        self.end_button = QPushButton("End process")
-        self.end_button.setEnabled(False)
-        self.end_button.clicked.connect(self._end_selected)
-        bar.addWidget(self.filter)
-        bar.addWidget(self.end_button)
-        layout.addLayout(bar)
-
-        self.model = ProcessModel()
-        self.table = QTableView()
-        self.table.setModel(self.model)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.setShowGrid(False)
-        self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.table.setSortingEnabled(True)
-        self.table.sortByColumn(2, Qt.SortOrder.DescendingOrder)
-        self.table.selectionModel().selectionChanged.connect(
-            lambda *_: self.end_button.setEnabled(self._selected_process() is not None))
-        self.model.modelAboutToBeReset.connect(self._remember_selection)
-        self.model.modelReset.connect(self._restore_selection)
-        layout.addWidget(self.table)
         return page
 
     def _build_events(self) -> QWidget:
@@ -294,10 +221,7 @@ class MainWindow(QMainWindow):
             self.event_list.takeItem(500)
 
         if self.tabs.currentIndex() == 1:
-            processes = self.monitor.processes()
-            if processes is not self._process_rows:
-                self._process_rows = processes
-                self._fill_processes()
+            self.process_page.set_processes(self.monitor.processes())
 
         snapshot = self.monitor.snapshot()
         if snapshot is None or snapshot.timestamp == self._last_timestamp:
@@ -305,6 +229,8 @@ class MainWindow(QMainWindow):
         self._last_timestamp = snapshot.timestamp
         self._set_status(snapshot.peak_alert, snapshot.active_alerts)
         self.summary.setText(f"Uptime {duration(snapshot.uptime_seconds)}")
+        if self.mini.isVisible():
+            self.mini.update_sample(snapshot)
         if self.isVisible() and not self.isMinimized() and self.tabs.currentIndex() == 0:
             self._update_overview(snapshot)
 
@@ -391,50 +317,13 @@ class MainWindow(QMainWindow):
             text = "Normal"
         color = theme.BAD if bad else theme.OK
         self.status.setText(text)
+        self.mini.set_status(bad, text)
         self.status.setStyleSheet(f"background: {color}; color: {theme.BG};")
         icon = self.icon_bad if bad else self.icon_ok
         self.setWindowIcon(icon)
         if getattr(self, "tray", None):
             self.tray.setIcon(icon)
             self.tray.setToolTip(f"SysMonitor: {text}")
-
-    # Processes -------------------------------------------------------------
-
-    def _selected_process(self):
-        rows = self.table.selectionModel().selectedRows()
-        return self.model.rows[rows[0].row()] if rows else None
-
-    def _remember_selection(self) -> None:
-        selected = self._selected_process()
-        self._keep = (selected.pid if selected else None,
-                      self.table.verticalScrollBar().value())
-
-    def _restore_selection(self) -> None:
-        pid, scroll = self._keep
-        for row, proc in enumerate(self.model.rows):
-            if proc.pid == pid:
-                self.table.selectRow(row)
-                break
-        self.table.verticalScrollBar().setValue(scroll)
-        self.end_button.setEnabled(self._selected_process() is not None)
-
-    def _fill_processes(self) -> None:
-        self.model.update(self._process_rows, self.filter.text())
-
-    def _end_selected(self) -> None:
-        proc = self._selected_process()  # captured now; the table keeps refreshing
-        if proc is None:
-            return
-        answer = QMessageBox.question(
-            self, "End process",
-            f"End {proc.name} (PID {proc.pid})?\nUnsaved work in it will be lost.")
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            terminate_process(proc)
-            log.info("Ended process %s (%s)", proc.name, proc.pid)
-        except psutil.Error as exc:
-            QMessageBox.warning(self, "Could not end process", str(exc))
 
     # Actions ---------------------------------------------------------------
 
@@ -463,13 +352,35 @@ class MainWindow(QMainWindow):
         data_dir().mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(data_dir())))
 
+    def show_mini(self) -> None:
+        self.mini.place(self.monitor.config.mini_position)
+        self.mini.show()
+        self.hide()
+        self.monitor.set_process_sampling(False)
+        self._last_timestamp = 0.0
+
+    def _store_mini_position(self) -> None:
+        if not self.mini.isVisible():
+            return
+        position = [self.mini.x(), self.mini.y()]
+        if position != self.monitor.config.mini_position:
+            self.monitor.config.mini_position = position
+            try:
+                save_config(self.monitor.config, self.config_path)
+            except OSError as exc:
+                log.warning("Could not save the mini view position: %s", exc)
+
     def _show_window(self) -> None:
+        self._store_mini_position()
+        self.mini.hide()
+        self.monitor.set_process_sampling(self.tabs.currentIndex() == 1)
         self.showNormal()
         self.activateWindow()
         self._last_timestamp = 0.0  # redraw immediately
 
     def quit(self) -> None:
         self._quitting = True
+        self._store_mini_position()
         self.close()
         QApplication.quit()
 
@@ -482,7 +393,7 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
 
-def run(config: Config, config_path: Path | None = None) -> int:
+def run(config: Config, config_path: Path | None = None, mini: bool = False) -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("SysMonitor")
     app.setStyle("Fusion")
@@ -491,7 +402,7 @@ def run(config: Config, config_path: Path | None = None) -> int:
     app.setQuitOnLastWindowClosed(False)
     with Monitor(config) as monitor:
         window = MainWindow(monitor, config_path)
-        window.show()
+        window.show_mini() if mini else window.show()
         watchdog = StallWatchdog(window)
         try:
             return app.exec()

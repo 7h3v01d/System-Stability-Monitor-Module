@@ -50,11 +50,15 @@ class Config:
     notifications: bool = True
     minimize_to_tray: bool = False
     record_csv: bool = False
+    mini_position: list[int] | None = None
     rules: dict[str, RuleSettings] = field(default_factory=_default_rules)
 
     def __post_init__(self) -> None:
         self.interval = min(10.0, max(0.25, float(self.interval)))
         self.history_seconds = min(3600, max(30, int(self.history_seconds)))
+        if self.mini_position is not None:
+            x, y = self.mini_position  # ValueError or TypeError if damaged
+            self.mini_position = [int(x), int(y)]
 
     def build_rules(self) -> list[Rule]:
         rules = []

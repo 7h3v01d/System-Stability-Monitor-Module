@@ -30,7 +30,7 @@ def test_config_round_trip(tmp_path):
 
 
 @pytest.mark.parametrize("content", [
-    "not json", "[1]", '{"interval": "fast"}', '{"rules": {"cpu": {"bogus": 1}}}',
+    "not json", "[1]", '{"mini_position": [1]}', '{"interval": "fast"}', '{"rules": {"cpu": {"bogus": 1}}}',
     '{"rules": {"cpu": {"trigger": 10, "recover": 90}}}',
 ])
 def test_bad_config_falls_back_to_defaults(tmp_path, content):

@@ -33,9 +33,9 @@ QTabBar::tab:selected {{ color: {TEXT}; border-bottom: 2px solid {CPU}; }}
 QPushButton {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 6px; padding: 6px 16px; }}
 QPushButton:hover {{ border-color: {CPU}; }}
 QPushButton:disabled {{ color: {MUTED}; }}
-QLineEdit, QListWidget, QTableView {{
+QLineEdit, QListWidget, QTreeView {{
     background: {CARD}; border: 1px solid {BORDER}; border-radius: 6px; padding: 4px; }}
-QTableView {{ gridline-color: transparent; selection-background-color: #27405f; }}
+QTreeView {{ gridline-color: transparent; selection-background-color: #27405f; selection-color: {TEXT}; }}
 QHeaderView::section {{ background: {BG}; color: {MUTED}; border: none; padding: 6px; }}
 QProgressBar {{ border: none; }}
 QCheckBox::indicator {{ width: 14px; height: 14px; border: 1px solid {MUTED}; border-radius: 3px; }}

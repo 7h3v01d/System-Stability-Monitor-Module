@@ -10,6 +10,7 @@ Needs Python 3.10 or newer. Double-click `run.bat`. The first run creates a
 
 ```bat
 run.bat                          dashboard
+run.bat mini                     small always-on-top readout
 run.bat cli                      live view in the terminal
 run.bat once --json              one reading, for scripts
 run.bat log -o usage.csv         record until Ctrl+C
@@ -23,7 +24,10 @@ Other systems: `pip install -e ".[gui]"`, then `sysmonitor`.
 - CPU (total and per logical processor), memory, swap
 - GPU load; NVIDIA cards also report temperature, VRAM and power
 - Network and disk throughput, drive space, uptime
-- Processes, with filtering, sorting and "End process"
+- Processes grouped by app (with Apps, Background and Windows sections on Windows),
+  filtering, sorting and ending one process or a whole group
+- Mini view: drag it anywhere, double-click to expand; its position is remembered
+- Friendly app names and icons in the process list (Windows)
 - Alert history, tray notifications, optional daily CSV history
 
 ## Alerts

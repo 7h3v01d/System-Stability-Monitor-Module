@@ -36,6 +36,13 @@ class ProcessInfo:
     cpu: float          # percent of the whole machine, 0-100
     memory: int         # resident bytes
     create_time: float  # guards against PID reuse when ending a process
+    has_window: bool = False  # shown under "Apps"
+    exe: str = ""             # full path, where Windows allows reading it
+    description: str = ""     # friendly name from the program file
+
+    @property
+    def title(self) -> str:
+        return self.description or self.name
 
 
 @dataclass(frozen=True)
